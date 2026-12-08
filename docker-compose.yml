@@ -1,43 +1,64 @@
-﻿services:
+﻿# ============================================================
+# 通用 PHP + Nginx + MySQL 開發環境模板
+# 使用方式：
+#   1. 複製 .env.example 為 .env，並修改其中的值
+#   2. docker compose up -d --build
+#   3. 瀏覽器開啟 http://localhost:${WEB_PORT}
+# ============================================================
+
+services:
+
+  # ----------------------------------------------------------
+  # app：PHP-FPM 應用服務（執行 PHP 程式，不直接對外）
+  # ----------------------------------------------------------
   app:
     build:
-      context: .
-      dockerfile: docker/php/Dockerfile
+      context: .                          # 以專案根目錄作為 build 範圍
+      dockerfile: docker/php/Dockerfile   # PHP 映像檔的建置檔，可在此安裝擴充套件
     volumes:
-      - ./src:/var/www/html
+      - ./src:/var/www/html               # 原始碼掛載：本機修改即時生效，不需重建
     depends_on:
-      - db
-    networks:
-      - audit_net
+      db:
+        condition: service_healthy        # 等資料庫真正可連線後才啟動，避免啟動時連線失敗
 
+  # ----------------------------------------------------------
+  # web：Nginx 網頁伺服器（唯一對外的入口）
+  # 負責接收請求，靜態檔案直接回應，PHP 請求轉給 app:9000
+  # ----------------------------------------------------------
   web:
-    image: nginx:alpine
+    image: nginx:alpine                   # alpine 版本體積小
     ports:
-      - "8080:80"
+      - "${WEB_PORT:-8080}:80"            # 本機埠:容器埠；未設定時預設 8080，同時跑多專案可在 .env 改掉
     volumes:
-      - ./src:/var/www/html
-      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+      - ./src:/var/www/html               # 與 app 掛載同一份原始碼，靜態檔案才能由 Nginx 直接提供
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf  # 自訂 Nginx 設定（fastcgi_pass 要指向 app:9000）
     depends_on:
-      - app
-    networks:
-      - audit_net
+      - app                               # 確保 app 先啟動
 
+  # ----------------------------------------------------------
+  # db：MySQL 資料庫
+  # 未開放 ports，只有同一個 Compose 專案內的容器可透過 db:3306 連線
+  # 若需要用 GUI 工具（如 TablePlus、DBeaver）連線，再自行加上：
+  #   ports:
+  #     - "${DB_PORT:-3306}:3306"
+  # ----------------------------------------------------------
   db:
     image: mysql:8.0
     environment:
-      MYSQL_ROOT_PASSWORD: root_secret
-      MYSQL_DATABASE: audit_mvp
-      MYSQL_USER: audit_user
-      MYSQL_PASSWORD: audit_secret
-    ports:
-      - "3306:3306"
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}   # root 密碼（來自 .env）
+      MYSQL_DATABASE: ${DB_DATABASE}             # 首次啟動時自動建立的資料庫
+      MYSQL_USER: ${DB_USERNAME}                 # 一般使用者帳號（給應用程式使用）
+      MYSQL_PASSWORD: ${DB_PASSWORD}             # 一般使用者密碼
     volumes:
-      - db_data:/var/lib/mysql
-    networks:
-      - audit_net
+      - db_data:/var/lib/mysql            # 資料持久化：容器刪除後資料仍保留
+    healthcheck:                          # 健康檢查：供 app 的 depends_on 判斷資料庫是否就緒
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s                        # 每 5 秒檢查一次
+      retries: 10                         # 最多重試 10 次，仍失敗才視為不健康
 
+# ----------------------------------------------------------
+# 具名 volume：由 Docker 管理，資料庫檔案存放於此
+# 注意：docker compose down -v 會連同資料一併刪除
+# ----------------------------------------------------------
 volumes:
   db_data:
-
-networks:
-  audit_net:
